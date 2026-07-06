@@ -1,0 +1,699 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>スライドエディタ</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  html, body { height: 100%; overscroll-behavior: none; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic", sans-serif; }
+  #canvasStage { touch-action: pan-y; }
+  #canvas {
+    background: #fff;
+    position: relative;
+    overflow: hidden;
+    box-shadow: 0 2px 16px rgba(0,0,0,0.12);
+  }
+  .el-node {
+    position: absolute;
+    box-sizing: border-box;
+    touch-action: none;
+    cursor: grab;
+  }
+  .el-node.selected { outline: 2px solid #0d9488; outline-offset: 1px; }
+  .el-node[data-editing="true"] { cursor: text; }
+  .resize-handle {
+    position: absolute;
+    right: -12px;
+    bottom: -12px;
+    width: 26px;
+    height: 26px;
+    border-radius: 9999px;
+    background: #0d9488;
+    border: 2px solid #fff;
+    box-shadow: 0 1px 4px rgba(0,0,0,0.3);
+    touch-action: none;
+    cursor: nwse-resize;
+  }
+  .thumb-slide { touch-action: manipulation; }
+  .thumb-canvas { position: relative; overflow: hidden; background: #fff; }
+  .thumb-el { position: absolute; box-sizing: border-box; pointer-events: none; }
+  .swatch { width: 26px; height: 26px; border-radius: 9999px; border: 2px solid #fff; box-shadow: 0 0 0 1px #d1d5db; }
+  .swatch.active { box-shadow: 0 0 0 2px #0d9488; }
+  #presentOverlay { background: #000; }
+  ::-webkit-scrollbar { display: none; }
+</style>
+</head>
+<body class="bg-slate-100 h-full flex flex-col overflow-hidden">
+
+<!-- ヘッダー -->
+<header class="bg-white border-b border-slate-200 px-3 py-2 flex items-center justify-between shrink-0">
+  <h1 class="text-sm font-bold text-slate-700">スライドエディタ</h1>
+  <button id="presentBtn" class="bg-teal-600 text-white text-sm font-medium px-3 py-1.5 rounded-lg active:bg-teal-700">
+    ▶ プレゼン
+  </button>
+</header>
+
+<!-- ツールバー -->
+<div class="bg-white border-b border-slate-200 px-3 py-2 flex items-center gap-2 shrink-0 overflow-x-auto">
+  <button id="addTextBtn" class="flex items-center gap-1 bg-slate-100 text-slate-700 text-sm font-medium px-3 py-1.5 rounded-lg active:bg-slate-200 whitespace-nowrap">
+    ＋ テキスト
+  </button>
+  <button id="addImageBtn" class="flex items-center gap-1 bg-slate-100 text-slate-700 text-sm font-medium px-3 py-1.5 rounded-lg active:bg-slate-200 whitespace-nowrap">
+    ＋ 画像
+  </button>
+  <input id="imageInput" type="file" accept="image/*" class="hidden">
+  <div class="w-px h-6 bg-slate-200 mx-1"></div>
+  <button id="addSlideBtn" class="flex items-center gap-1 bg-slate-100 text-slate-700 text-sm font-medium px-3 py-1.5 rounded-lg active:bg-slate-200 whitespace-nowrap">
+    ＋ スライド
+  </button>
+  <button id="deleteSlideBtn" class="flex items-center gap-1 text-red-500 text-sm font-medium px-3 py-1.5 rounded-lg active:bg-red-50 whitespace-nowrap">
+    スライド削除
+  </button>
+</div>
+
+<!-- スライド一覧 -->
+<div id="thumbStrip" class="bg-slate-50 border-b border-slate-200 px-3 py-2 flex gap-2 overflow-x-auto shrink-0"></div>
+
+<!-- キャンバスエリア -->
+<div id="canvasStage" class="flex-1 flex items-center justify-center p-4 overflow-hidden">
+  <div id="canvasWrapper" class="w-full" style="max-width: 960px;">
+    <div id="canvasScaler" style="position:relative;">
+      <div id="canvas" style="width:960px;height:540px;transform-origin: top left;"></div>
+    </div>
+  </div>
+</div>
+
+<!-- プロパティパネル(選択中要素の編集) -->
+<div id="propPanel" class="hidden bg-white border-t border-slate-200 shrink-0 px-3 py-3 pb-[calc(env(safe-area-inset-bottom)+12px)]">
+  <div id="textControls" class="hidden flex-col gap-2 mb-2">
+    <div class="flex items-center gap-2">
+      <span class="text-xs text-slate-400 w-14">文字</span>
+      <button id="fontMinus" class="w-8 h-8 bg-slate-100 rounded-lg text-slate-700 font-bold active:bg-slate-200">－</button>
+      <span id="fontSizeLabel" class="text-sm w-8 text-center">24</span>
+      <button id="fontPlus" class="w-8 h-8 bg-slate-100 rounded-lg text-slate-700 font-bold active:bg-slate-200">＋</button>
+      <button id="boldBtn" class="w-9 h-8 bg-slate-100 rounded-lg font-bold active:bg-slate-200">B</button>
+      <button id="alignLeft" class="w-9 h-8 bg-slate-100 rounded-lg active:bg-slate-200">左</button>
+      <button id="alignCenter" class="w-9 h-8 bg-slate-100 rounded-lg active:bg-slate-200">中</button>
+      <button id="alignRight" class="w-9 h-8 bg-slate-100 rounded-lg active:bg-slate-200">右</button>
+    </div>
+    <div class="flex items-center gap-2">
+      <span class="text-xs text-slate-400 w-14">色</span>
+      <div id="colorSwatches" class="flex gap-1.5"></div>
+      <input id="customColor" type="color" class="w-8 h-8 rounded-lg border-0 p-0">
+    </div>
+  </div>
+  <div class="flex items-center gap-2">
+    <button id="dupBtn" class="flex-1 bg-slate-100 text-slate-700 text-sm font-medium py-2 rounded-lg active:bg-slate-200">複製</button>
+    <button id="frontBtn" class="flex-1 bg-slate-100 text-slate-700 text-sm font-medium py-2 rounded-lg active:bg-slate-200">最前面</button>
+    <button id="backBtn" class="flex-1 bg-slate-100 text-slate-700 text-sm font-medium py-2 rounded-lg active:bg-slate-200">最背面</button>
+    <button id="deleteElBtn" class="flex-1 bg-red-50 text-red-500 text-sm font-medium py-2 rounded-lg active:bg-red-100">削除</button>
+  </div>
+</div>
+
+<!-- プレゼンモード -->
+<div id="presentOverlay" class="hidden fixed inset-0 z-50 items-center justify-center">
+  <div id="presentCanvasWrapper" style="position:relative;">
+    <div id="presentCanvas" style="width:960px;height:540px;background:#fff;position:relative;overflow:hidden;transform-origin: top left;"></div>
+  </div>
+  <button id="presentExit" class="absolute top-4 right-4 text-white text-sm bg-white/20 px-3 py-1.5 rounded-lg active:bg-white/30">✕ 終了</button>
+  <div id="presentTapPrev" class="absolute left-0 top-0 h-full w-1/3"></div>
+  <div id="presentTapNext" class="absolute right-0 top-0 h-full w-2/3"></div>
+  <div id="presentCounter" class="absolute bottom-4 left-1/2 -translate-x-1/2 text-white/70 text-xs"></div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  const STORAGE_KEY = "slideEditorData_v1";
+  const CANVAS_W = 960, CANVAS_H = 540;
+  const COLOR_PRESETS = ["#111827", "#ef4444", "#f59e0b", "#10b981", "#3b82f6", "#ffffff"];
+
+  // ---------- 状態管理 ----------
+  function uid() { return Math.random().toString(36).slice(2, 10) + Date.now().toString(36); }
+
+  function defaultSlide() {
+    return { id: uid(), background: "#ffffff", elements: [] };
+  }
+
+  function loadState() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && Array.isArray(parsed.slides) && parsed.slides.length) return parsed;
+      }
+    } catch (e) { /* 破損データは無視して初期化 */ }
+    return { slides: [defaultSlide()], currentSlideIndex: 0 };
+  }
+
+  const state = loadState();
+  let selectedElementId = null;
+  let saveTimer = null;
+
+  function save() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    }, 250);
+  }
+
+  function currentSlide() { return state.slides[state.currentSlideIndex]; }
+  function findElement(id) { return currentSlide().elements.find(e => e.id === id) || null; }
+
+  // ---------- DOM参照 ----------
+  const canvasEl = document.getElementById("canvas");
+  const canvasScaler = document.getElementById("canvasScaler");
+  const thumbStrip = document.getElementById("thumbStrip");
+  const propPanel = document.getElementById("propPanel");
+  const textControls = document.getElementById("textControls");
+
+  // ---------- スケール計算 ----------
+  function getCanvasScale() {
+    const wrapperWidth = document.getElementById("canvasWrapper").clientWidth;
+    return wrapperWidth / CANVAS_W;
+  }
+
+  function layoutCanvasScale() {
+    const scale = getCanvasScale();
+    canvasEl.style.transform = `scale(${scale})`;
+    canvasScaler.style.height = (CANVAS_H * scale) + "px";
+  }
+
+  // ---------- 要素の生成 ----------
+  function addTextElement() {
+    const el = {
+      id: uid(), type: "text",
+      x: 80, y: 80, w: 400, h: 100,
+      content: "テキストを入力",
+      fontSize: 28, fontWeight: "normal",
+      color: "#111827", align: "left",
+      zIndex: currentSlide().elements.length + 1
+    };
+    currentSlide().elements.push(el);
+    selectedElementId = el.id;
+    save(); renderAll();
+  }
+
+  function addImageElement(dataUrl, naturalW, naturalH) {
+    let w = 320, h = 320 * (naturalH / naturalW || 0.66);
+    if (h > 460) { h = 460; w = h * (naturalW / naturalH); }
+    const el = {
+      id: uid(), type: "image",
+      x: (CANVAS_W - w) / 2, y: (CANVAS_H - h) / 2, w, h,
+      src: dataUrl,
+      zIndex: currentSlide().elements.length + 1
+    };
+    currentSlide().elements.push(el);
+    selectedElementId = el.id;
+    save(); renderAll();
+  }
+
+  function deleteElement(id) {
+    const s = currentSlide();
+    s.elements = s.elements.filter(e => e.id !== id);
+    if (selectedElementId === id) selectedElementId = null;
+    save(); renderAll();
+  }
+
+  function duplicateElement(id) {
+    const el = findElement(id);
+    if (!el) return;
+    const copy = Object.assign({}, el, { id: uid(), x: el.x + 24, y: el.y + 24, zIndex: currentSlide().elements.length + 1 });
+    currentSlide().elements.push(copy);
+    selectedElementId = copy.id;
+    save(); renderAll();
+  }
+
+  function bringToFront(id) {
+    const s = currentSlide();
+    const el = findElement(id);
+    if (!el) return;
+    s.elements = s.elements.filter(e => e.id !== id);
+    s.elements.push(el);
+    save(); renderAll();
+  }
+
+  function sendToBack(id) {
+    const s = currentSlide();
+    const el = findElement(id);
+    if (!el) return;
+    s.elements = s.elements.filter(e => e.id !== id);
+    s.elements.unshift(el);
+    save(); renderAll();
+  }
+
+  // ---------- スライド管理 ----------
+  function addSlide() {
+    state.slides.push(defaultSlide());
+    state.currentSlideIndex = state.slides.length - 1;
+    selectedElementId = null;
+    save(); renderAll();
+  }
+
+  function deleteSlide(index) {
+    if (state.slides.length <= 1) { alert("最後の1枚は削除できません"); return; }
+    if (!confirm("このスライドを削除しますか?")) return;
+    state.slides.splice(index, 1);
+    state.currentSlideIndex = Math.max(0, Math.min(state.currentSlideIndex, state.slides.length - 1));
+    selectedElementId = null;
+    save(); renderAll();
+  }
+
+  function selectSlide(index) {
+    state.currentSlideIndex = index;
+    selectedElementId = null;
+    save(); renderAll();
+  }
+
+  // ---------- 要素ノードの描画(編集用キャンバス) ----------
+  function createElementNode(el) {
+    const node = document.createElement("div");
+    node.className = "el-node" + (el.id === selectedElementId ? " selected" : "");
+    node.style.left = el.x + "px";
+    node.style.top = el.y + "px";
+    node.style.width = el.w + "px";
+    node.style.height = el.h + "px";
+    node.style.zIndex = el.zIndex;
+    node.dataset.id = el.id;
+
+    if (el.type === "text") {
+      node.style.display = "flex";
+      node.style.alignItems = "center";
+      node.style.justifyContent = el.align === "center" ? "center" : el.align === "right" ? "flex-end" : "flex-start";
+      node.style.padding = "6px 10px";
+      node.style.overflow = "hidden";
+
+      const textInner = document.createElement("div");
+      textInner.contentEditable = "false";
+      textInner.style.width = "100%";
+      textInner.style.fontSize = el.fontSize + "px";
+      textInner.style.fontWeight = el.fontWeight;
+      textInner.style.color = el.color;
+      textInner.style.textAlign = el.align;
+      textInner.style.outline = "none";
+      textInner.style.wordBreak = "break-word";
+      textInner.textContent = el.content;
+      textInner.addEventListener("blur", () => {
+        el.content = textInner.textContent;
+        node.dataset.editing = "false";
+        textInner.contentEditable = "false";
+        save(); renderThumbnails();
+      });
+      node.appendChild(textInner);
+      node._textInner = textInner;
+    } else if (el.type === "image") {
+      const img = document.createElement("img");
+      img.src = el.src;
+      img.style.width = "100%";
+      img.style.height = "100%";
+      img.style.objectFit = "cover";
+      img.draggable = false;
+      node.appendChild(img);
+    }
+
+    attachInteraction(node, el);
+
+    if (el.id === selectedElementId) {
+      const handle = document.createElement("div");
+      handle.className = "resize-handle";
+      node.appendChild(handle);
+      attachResize(handle, node, el);
+    }
+
+    return node;
+  }
+
+  // ---------- ドラッグ移動・選択・ダブルタップ編集 ----------
+  function attachInteraction(node, el) {
+    let dragging = false;
+    let startX = 0, startY = 0, origX = 0, origY = 0;
+    let lastTap = 0;
+    let moved = false;
+
+    node.addEventListener("pointerdown", (e) => {
+      if (e.target.classList.contains("resize-handle")) return;
+      if (node.dataset.editing === "true") return;
+      node.setPointerCapture(e.pointerId);
+      dragging = true; moved = false;
+      startX = e.clientX; startY = e.clientY;
+      origX = el.x; origY = el.y;
+    });
+
+    node.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      const scale = getCanvasScale();
+      const dx = (e.clientX - startX) / scale;
+      const dy = (e.clientY - startY) / scale;
+      if (Math.abs(dx) > 2 || Math.abs(dy) > 2) moved = true;
+      el.x = origX + dx;
+      el.y = origY + dy;
+      node.style.left = el.x + "px";
+      node.style.top = el.y + "px";
+    });
+
+    node.addEventListener("pointerup", (e) => {
+      if (!dragging) return;
+      dragging = false;
+      if (moved) { save(); renderThumbnails(); return; }
+
+      // ドラッグなし = タップ扱い(選択 or ダブルタップで編集)
+      const now = Date.now();
+      const isDoubleTap = (now - lastTap) < 350;
+      lastTap = now;
+
+      if (selectedElementId !== el.id) {
+        selectedElementId = el.id;
+        renderCanvas(); renderPropPanel();
+        return;
+      }
+      if (isDoubleTap && el.type === "text") {
+        enterTextEdit(node, el);
+      }
+    });
+  }
+
+  function enterTextEdit(node, el) {
+    node.dataset.editing = "true";
+    const inner = node._textInner;
+    inner.contentEditable = "true";
+    inner.focus();
+    // カーソルを末尾に
+    const range = document.createRange();
+    range.selectNodeContents(inner);
+    range.collapse(false);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
+  // ---------- リサイズ ----------
+  function attachResize(handle, node, el) {
+    let startX = 0, startY = 0, origW = 0, origH = 0;
+    handle.addEventListener("pointerdown", (e) => {
+      e.stopPropagation();
+      handle.setPointerCapture(e.pointerId);
+      startX = e.clientX; startY = e.clientY;
+      origW = el.w; origH = el.h;
+    });
+    handle.addEventListener("pointermove", (e) => {
+      if (e.buttons === 0 && e.pointerType === "mouse") return;
+      const scale = getCanvasScale();
+      const dx = (e.clientX - startX) / scale;
+      const dy = (e.clientY - startY) / scale;
+      el.w = Math.max(30, origW + dx);
+      el.h = Math.max(30, origH + dy);
+      node.style.width = el.w + "px";
+      node.style.height = el.h + "px";
+    });
+    handle.addEventListener("pointerup", () => { save(); renderThumbnails(); });
+  }
+
+  // ---------- キャンバス全体描画 ----------
+  function renderCanvas() {
+    canvasEl.innerHTML = "";
+    canvasEl.style.background = currentSlide().background;
+    currentSlide().elements.forEach(el => canvasEl.appendChild(createElementNode(el)));
+    layoutCanvasScale();
+
+    document.addEventListener("pointerdown", onCanvasStageBackgroundTap, true);
+  }
+
+  function onCanvasStageBackgroundTap(e) {
+    if (!canvasEl.contains(e.target) && !propPanel.contains(e.target)) {
+      if (selectedElementId !== null) {
+        selectedElementId = null;
+        renderCanvas(); renderPropPanel();
+      }
+    } else if (e.target === canvasEl) {
+      if (selectedElementId !== null) {
+        selectedElementId = null;
+        renderCanvas(); renderPropPanel();
+      }
+    }
+  }
+
+  // ---------- サムネイル描画 ----------
+  function renderThumbnails() {
+    thumbStrip.innerHTML = "";
+    const THUMB_W = 128, THUMB_H = 72;
+    const scale = THUMB_W / CANVAS_W;
+
+    state.slides.forEach((slide, idx) => {
+      const wrap = document.createElement("div");
+      wrap.className = "thumb-slide shrink-0 flex flex-col items-center gap-1";
+
+      const outer = document.createElement("div");
+      outer.className = "thumb-canvas rounded-lg";
+      outer.style.width = THUMB_W + "px";
+      outer.style.height = THUMB_H + "px";
+      outer.style.border = idx === state.currentSlideIndex ? "2px solid #0d9488" : "2px solid #e2e8f0";
+      outer.style.background = slide.background;
+
+      const inner = document.createElement("div");
+      inner.style.width = CANVAS_W + "px";
+      inner.style.height = CANVAS_H + "px";
+      inner.style.transform = `scale(${scale})`;
+      inner.style.transformOrigin = "top left";
+      inner.style.position = "relative";
+
+      slide.elements.forEach(el => {
+        const mini = document.createElement("div");
+        mini.className = "thumb-el";
+        mini.style.left = el.x + "px";
+        mini.style.top = el.y + "px";
+        mini.style.width = el.w + "px";
+        mini.style.height = el.h + "px";
+        mini.style.zIndex = el.zIndex;
+        if (el.type === "text") {
+          mini.style.fontSize = el.fontSize + "px";
+          mini.style.fontWeight = el.fontWeight;
+          mini.style.color = el.color;
+          mini.style.textAlign = el.align;
+          mini.style.overflow = "hidden";
+          mini.textContent = el.content;
+        } else if (el.type === "image") {
+          const img = document.createElement("img");
+          img.src = el.src;
+          img.style.width = "100%";
+          img.style.height = "100%";
+          img.style.objectFit = "cover";
+          mini.appendChild(img);
+        }
+        inner.appendChild(mini);
+      });
+
+      outer.appendChild(inner);
+      wrap.appendChild(outer);
+
+      const label = document.createElement("span");
+      label.className = "text-[11px] text-slate-400";
+      label.textContent = (idx + 1);
+      wrap.appendChild(label);
+
+      wrap.addEventListener("click", () => selectSlide(idx));
+      thumbStrip.appendChild(wrap);
+    });
+  }
+
+  // ---------- プロパティパネル ----------
+  function buildColorSwatches() {
+    const box = document.getElementById("colorSwatches");
+    box.innerHTML = "";
+    COLOR_PRESETS.forEach(c => {
+      const sw = document.createElement("button");
+      sw.className = "swatch";
+      sw.style.background = c;
+      sw.addEventListener("click", () => {
+        const el = findElement(selectedElementId);
+        if (!el) return;
+        el.color = c;
+        save(); renderCanvas(); renderPropPanel(); renderThumbnails();
+      });
+      box.appendChild(sw);
+    });
+  }
+  buildColorSwatches();
+
+  function renderPropPanel() {
+    const el = findElement(selectedElementId);
+    if (!el) { propPanel.classList.add("hidden"); return; }
+    propPanel.classList.remove("hidden");
+
+    if (el.type === "text") {
+      textControls.classList.remove("hidden");
+      textControls.classList.add("flex");
+      document.getElementById("fontSizeLabel").textContent = el.fontSize;
+      document.getElementById("boldBtn").style.background = el.fontWeight === "bold" ? "#0d9488" : "";
+      document.getElementById("boldBtn").style.color = el.fontWeight === "bold" ? "#fff" : "";
+      ["alignLeft", "alignCenter", "alignRight"].forEach(id => {
+        document.getElementById(id).style.background = "";
+        document.getElementById(id).style.color = "";
+      });
+      const activeAlignId = el.align === "center" ? "alignCenter" : el.align === "right" ? "alignRight" : "alignLeft";
+      document.getElementById(activeAlignId).style.background = "#0d9488";
+      document.getElementById(activeAlignId).style.color = "#fff";
+
+      document.querySelectorAll("#colorSwatches .swatch").forEach((sw, i) => {
+        sw.classList.toggle("active", COLOR_PRESETS[i] === el.color);
+      });
+    } else {
+      textControls.classList.add("hidden");
+      textControls.classList.remove("flex");
+    }
+  }
+
+  // ---------- ツールバー・パネルのイベント ----------
+  document.getElementById("addTextBtn").addEventListener("click", addTextElement);
+
+  document.getElementById("addImageBtn").addEventListener("click", () => {
+    document.getElementById("imageInput").click();
+  });
+
+  document.getElementById("imageInput").addEventListener("change", (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => addImageElement(reader.result, img.naturalWidth, img.naturalHeight);
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+    e.target.value = "";
+  });
+
+  document.getElementById("addSlideBtn").addEventListener("click", addSlide);
+  document.getElementById("deleteSlideBtn").addEventListener("click", () => deleteSlide(state.currentSlideIndex));
+
+  document.getElementById("fontMinus").addEventListener("click", () => {
+    const el = findElement(selectedElementId); if (!el) return;
+    el.fontSize = Math.max(10, el.fontSize - 2);
+    save(); renderCanvas(); renderPropPanel(); renderThumbnails();
+  });
+  document.getElementById("fontPlus").addEventListener("click", () => {
+    const el = findElement(selectedElementId); if (!el) return;
+    el.fontSize = Math.min(120, el.fontSize + 2);
+    save(); renderCanvas(); renderPropPanel(); renderThumbnails();
+  });
+  document.getElementById("boldBtn").addEventListener("click", () => {
+    const el = findElement(selectedElementId); if (!el) return;
+    el.fontWeight = el.fontWeight === "bold" ? "normal" : "bold";
+    save(); renderCanvas(); renderPropPanel(); renderThumbnails();
+  });
+  [["alignLeft", "left"], ["alignCenter", "center"], ["alignRight", "right"]].forEach(([id, val]) => {
+    document.getElementById(id).addEventListener("click", () => {
+      const el = findElement(selectedElementId); if (!el) return;
+      el.align = val;
+      save(); renderCanvas(); renderPropPanel(); renderThumbnails();
+    });
+  });
+  document.getElementById("customColor").addEventListener("input", (e) => {
+    const el = findElement(selectedElementId); if (!el) return;
+    el.color = e.target.value;
+    save(); renderCanvas(); renderThumbnails();
+  });
+
+  document.getElementById("dupBtn").addEventListener("click", () => selectedElementId && duplicateElement(selectedElementId));
+  document.getElementById("frontBtn").addEventListener("click", () => selectedElementId && bringToFront(selectedElementId));
+  document.getElementById("backBtn").addEventListener("click", () => selectedElementId && sendToBack(selectedElementId));
+  document.getElementById("deleteElBtn").addEventListener("click", () => selectedElementId && deleteElement(selectedElementId));
+
+  // ---------- プレゼンモード ----------
+  const presentOverlay = document.getElementById("presentOverlay");
+  const presentCanvas = document.getElementById("presentCanvas");
+  const presentCanvasWrapper = document.getElementById("presentCanvasWrapper");
+  let presentIndex = 0;
+
+  function renderPresentSlide() {
+    const slide = state.slides[presentIndex];
+    presentCanvas.innerHTML = "";
+    presentCanvas.style.background = slide.background;
+    slide.elements.forEach(el => {
+      const node = document.createElement("div");
+      node.style.position = "absolute";
+      node.style.left = el.x + "px";
+      node.style.top = el.y + "px";
+      node.style.width = el.w + "px";
+      node.style.height = el.h + "px";
+      node.style.zIndex = el.zIndex;
+      if (el.type === "text") {
+        node.style.display = "flex";
+        node.style.alignItems = "center";
+        node.style.justifyContent = el.align === "center" ? "center" : el.align === "right" ? "flex-end" : "flex-start";
+        node.style.padding = "6px 10px";
+        node.style.fontSize = el.fontSize + "px";
+        node.style.fontWeight = el.fontWeight;
+        node.style.color = el.color;
+        node.style.textAlign = el.align;
+        node.style.overflow = "hidden";
+        node.style.wordBreak = "break-word";
+        node.textContent = el.content;
+      } else if (el.type === "image") {
+        const img = document.createElement("img");
+        img.src = el.src;
+        img.style.width = "100%";
+        img.style.height = "100%";
+        img.style.objectFit = "cover";
+        node.appendChild(img);
+      }
+      presentCanvas.appendChild(node);
+    });
+
+    const scale = Math.min(
+      window.innerWidth / CANVAS_W,
+      window.innerHeight / CANVAS_H
+    );
+    presentCanvas.style.transform = `scale(${scale})`;
+    presentCanvasWrapper.style.width = (CANVAS_W * scale) + "px";
+    presentCanvasWrapper.style.height = (CANVAS_H * scale) + "px";
+
+    document.getElementById("presentCounter").textContent = `${presentIndex + 1} / ${state.slides.length}`;
+  }
+
+  function enterPresentMode() {
+    presentIndex = state.currentSlideIndex;
+    presentOverlay.classList.remove("hidden");
+    presentOverlay.classList.add("flex");
+    renderPresentSlide();
+  }
+
+  function exitPresentMode() {
+    presentOverlay.classList.add("hidden");
+    presentOverlay.classList.remove("flex");
+  }
+
+  document.getElementById("presentBtn").addEventListener("click", enterPresentMode);
+  document.getElementById("presentExit").addEventListener("click", exitPresentMode);
+  document.getElementById("presentTapPrev").addEventListener("click", () => {
+    if (presentIndex > 0) { presentIndex--; renderPresentSlide(); }
+  });
+  document.getElementById("presentTapNext").addEventListener("click", () => {
+    if (presentIndex < state.slides.length - 1) { presentIndex++; renderPresentSlide(); }
+    else { exitPresentMode(); }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (presentOverlay.classList.contains("hidden")) return;
+    if (e.key === "Escape") exitPresentMode();
+    if (e.key === "ArrowRight") document.getElementById("presentTapNext").click();
+    if (e.key === "ArrowLeft") document.getElementById("presentTapPrev").click();
+  });
+  window.addEventListener("resize", () => {
+    layoutCanvasScale();
+    if (!presentOverlay.classList.contains("hidden")) renderPresentSlide();
+  });
+
+  // ---------- 初期描画 ----------
+  function renderAll() {
+    renderCanvas();
+    renderThumbnails();
+    renderPropPanel();
+  }
+  renderAll();
+
+})();
+</script>
+</body>
+</html>
